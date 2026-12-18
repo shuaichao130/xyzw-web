@@ -14,9 +14,13 @@
             gap: 12px;
           "
         >
-          <div style="display: flex; align-items: center; gap: 16px">
+          <div
+            class="header-title-row"
+            style="display: flex; align-items: center; gap: 16px"
+          >
             <h2>批量日常任务</h2>
             <div
+              class="header-info-bar"
               style="
                 display: flex;
                 align-items: center;
@@ -41,7 +45,7 @@
               <div v-else style="font-size: 14px; color: #6c757d">
                 暂无定时任务
               </div>
-              <div style="display: flex; gap: 8px">
+              <div class="header-info-buttons" style="display: flex; gap: 8px">
                 <n-button type="primary" size="small" @click="openTaskModal">
                   新增定时任务
                 </n-button>
@@ -75,6 +79,7 @@
             </div>
           </div>
           <div
+            class="header-action-bar"
             style="
               display: flex;
               align-items: center;
@@ -314,7 +319,7 @@
 
         <!-- Batch Functions -->
         <n-card title="批量功能列表" style="margin-top: 16px">
-          <n-tabs type="line" animated>
+          <n-tabs v-model:value="activeBatchTab" type="line" animated>
             <n-tab-pane name="daily" tab="日常">
               <n-space>
                 <n-button
@@ -517,6 +522,17 @@
                   "
                 >
                   一键爬怪异塔
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="batchUseAndMergeItems"
+                  :disabled="
+                    isRunning ||
+                    selectedTokens.length === 0 ||
+                    !isWeirdTowerActivityOpen
+                  "
+                >
+                  一键怪异塔领取+使用+合成
                 </n-button>
                 <n-button
                   size="small"
@@ -2026,7 +2042,10 @@
               </n-space>
             </div>
 
-            <n-checkbox-group v-model:value="taskForm.selectedTasks">
+            <n-checkbox-group
+              :value="taskForm.selectedTasks"
+              @update:value="updateSelectedTasks"
+            >
               <n-tabs
                 type="line"
                 animated
@@ -2561,7 +2580,12 @@
             <n-button
               type="primary"
               @click="handleWarGuessCheer"
-              :disabled="!selectedWarGuessLegionId || isRunning"
+              :disabled="
+                !selectedWarGuessLegionId ||
+                isRunning ||
+                !isWarGuessActivityOpen
+              "
+              :title="warGuessActivityTip"
             >
               助威
             </n-button>
@@ -3062,6 +3086,8 @@ import {
   getTodayStartSec,
   isTodayAvailable,
   matchesCronExpression,
+  migrateScheduledTasks,
+  normalizeTowerTasks,
   pickArenaTargetId,
   validateCronExpression,
 } from "@/utils/batch";
@@ -3072,6 +3098,7 @@ import {
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
+import { getWarGuessWindow, loadDailyTaskConfig } from "@/utils/dailyTaskState";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
@@ -3197,63 +3224,39 @@ const isWeirdTowerActivityOpen = computed(() => {
   return true;
 });
 
-// 获取本月第四个周日的日期
-const getFourthSundayOfMonth = () => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth();
-
-  // 当月第一天
-  const firstDay = new Date(year, month, 1);
-  const dayOfWeek = firstDay.getDay(); // 0-6
-
-  // 计算第一个周日的日期 (1号是周日则为1，否则为 1 + 7 - dayOfWeek)
-  let firstSundayDate = 1 + ((7 - dayOfWeek) % 7);
-
-  // 仅针对2026年3月进行特殊处理
-  if (year === 2026 && month === 2 && dayOfWeek === 0) {
-    firstSundayDate = 8;
+// 只在打开月度标签时读取赛程，复用日常任务的 CDN 配置缓存。
+const activeBatchTab = ref("daily");
+const warGuessNow = ref(Date.now());
+const warGuessDates = ref([]);
+const warGuessScheduleStatus = ref("");
+const warGuessDay = computed(() =>
+  Math.floor((warGuessNow.value + 8 * 3600000) / 86400000),
+);
+watch([activeBatchTab, warGuessDay], async ([tab], _, onCleanup) => {
+  if (tab !== "monthly") return;
+  let cancelled = false;
+  onCleanup(() => {
+    cancelled = true;
+  });
+  warGuessDates.value = [];
+  warGuessScheduleStatus.value = "正在读取月赛赛程";
+  try {
+    const config = await loadDailyTaskConfig();
+    if (cancelled) return;
+    warGuessDates.value = config.warGuessDates;
+    warGuessScheduleStatus.value = "";
+  } catch {
+    if (!cancelled)
+      warGuessScheduleStatus.value = "读取赛程失败，请重新打开月度标签重试";
   }
-
-  // 第四个周日 = 第一个周日 + 21天
-  return new Date(year, month, firstSundayDate + 21);
-};
-
-const isWarGuessActivityOpen = computed(() => {
-  const now = new Date();
-
-  // 手动修正：2026年3月1日开放
-  if (
-    now.getFullYear() === 2026 &&
-    now.getMonth() === 2 &&
-    now.getDate() === 1
-  ) {
-    const hour = now.getHours();
-    const minute = now.getMinutes();
-    if (hour < 19 || (hour === 19 && minute <= 55)) return true;
-  }
-
-  const fourthSunday = getFourthSundayOfMonth();
-
-  // 检查是否是今天
-  if (now.getDate() !== fourthSunday.getDate()) return false;
-
-  // 检查时间 00:00 - 19:55
-  const hour = now.getHours();
-  const minute = now.getMinutes();
-  if (hour > 19 || (hour === 19 && minute > 55)) return false;
-
-  return true;
 });
-
-const warGuessActivityTip = computed(() => {
-  if (isWarGuessActivityOpen.value) return "";
-
-  const fourthSunday = getFourthSundayOfMonth();
-  const month = fourthSunday.getMonth() + 1;
-  const date = fourthSunday.getDate();
-  return `月赛助威仅在每月第四个周日 (${month}月${date}日) 00:00-19:55 开放`;
-});
+const warGuessWindow = computed(() =>
+  getWarGuessWindow(warGuessDates.value, warGuessNow.value),
+);
+const isWarGuessActivityOpen = computed(() => warGuessWindow.value.open);
+const warGuessActivityTip = computed(
+  () => warGuessScheduleStatus.value || warGuessWindow.value.tip,
+);
 
 const selectedTokens = ref([]);
 const tokenStatus = ref({}); // { tokenId: 'waiting' | 'running' | 'completed' | 'failed' }
@@ -3353,6 +3356,9 @@ const warGuessRowProps = (row) => {
 };
 
 const openWarGuessModal = () => {
+  warGuessNow.value = Date.now();
+  if (!isWarGuessActivityOpen.value)
+    return message.warning(warGuessActivityTip.value);
   showWarGuessModal.value = true;
   // Reset selection
   selectedWarGuessLegionId.value = null;
@@ -3425,6 +3431,9 @@ const fetchWarGuessRank = async () => {
 };
 
 const handleWarGuessCheer = async () => {
+  warGuessNow.value = Date.now();
+  if (!isWarGuessActivityOpen.value)
+    return message.warning(warGuessActivityTip.value);
   if (!selectedWarGuessLegionId.value) {
     message.warning("请先选择一个俱乐部");
     return;
@@ -3432,7 +3441,11 @@ const handleWarGuessCheer = async () => {
   // Close modal
   showWarGuessModal.value = false;
   // Call the batch function
-  await batchWarGuessCheer(selectedWarGuessLegionId.value, warGuessCoin.value);
+  await batchWarGuessCheer(
+    selectedWarGuessLegionId.value,
+    warGuessCoin.value,
+    warGuessWindow.value.closesAt,
+  );
 };
 
 // ======================
@@ -3772,6 +3785,7 @@ const taskGroupDefinitions = [
       "climbWeirdTower",
       "batchUseItems",
       "batchMergeItems",
+      "batchUseAndMergeItems",
       "batchClaimFreeEnergy",
     ],
   },
@@ -3862,10 +3876,7 @@ const loadScheduledTasks = () => {
     const saved = localStorage.getItem("scheduledTasks");
 
     if (saved) {
-      const parsed = JSON.parse(saved);
-
-      // Ensure we have an array
-      scheduledTasks.value = Array.isArray(parsed) ? parsed : [];
+      scheduledTasks.value = migrateScheduledTasks(JSON.parse(saved));
     } else {
       scheduledTasks.value = [];
     }
@@ -4113,9 +4124,14 @@ const deselectAllTokens = () => {
   taskForm.selectedTokens = [];
 };
 
-// Select all tasks
+const updateSelectedTasks = (names) => {
+  taskForm.selectedTasks = normalizeTowerTasks(names, taskForm.selectedTasks);
+};
+
 const selectAllTasks = () => {
-  taskForm.selectedTasks = availableTasks.map((task) => task.value);
+  taskForm.selectedTasks = normalizeTowerTasks(
+    availableTasks.map((task) => task.value),
+  );
 };
 
 // Deselect all tasks
@@ -4271,7 +4287,7 @@ const importConfig = async ({ file }) => {
 
         // Import scheduled tasks
         if (Array.isArray(importData.scheduledTasks)) {
-          importData.scheduledTasks.forEach((task) => {
+          migrateScheduledTasks(importData.scheduledTasks).forEach((task) => {
             // Check if task already exists
             const exists = scheduledTasks.value.some((t) => t.id === task.id);
             if (!exists && task.id) {
@@ -4334,6 +4350,7 @@ const nextExecutionTimes = ref({});
 // Update countdowns for all tasks
 const updateCountdowns = () => {
   const now = Date.now();
+  warGuessNow.value = now;
 
   scheduledTasks.value.forEach((task) => {
     if (!task.enabled) {
@@ -4683,6 +4700,7 @@ function getScheduledTask(taskName) {
     batchLegacyGiftSendEnhanced,
     batchUseItems,
     batchMergeItems,
+    batchUseAndMergeItems,
     batchClaimPeachTasks,
     batchGenieSweep,
     batchBuyDreamItems,
@@ -4754,7 +4772,7 @@ const verifyTaskDependencies = async (task) => {
 
   // 直接使用所有选中的token，WebSocket连接由具体任务函数内部管理
   // ensureConnection函数会自动处理并行连接和连接池管理
-  const connectedTokens = task.selectedTokens.map((tokenId) => {
+  const connectedTokens = [...new Set(task.selectedTokens)].map((tokenId) => {
     const tokenName =
       tokenStore.gameTokens.find((t) => t.id === tokenId)?.name || tokenId;
     return { id: tokenId, name: tokenName };
@@ -4832,9 +4850,8 @@ const executeScheduledTask = async (task) => {
     selectedTokens.value = [...availableTokens];
 
     // Task types share account connections and run state; account-level concurrency stays inside each task.
-    for (const taskName of task.selectedTasks) {
+    for (const taskName of normalizeTowerTasks(task.selectedTasks)) {
       if (shouldStop.value) break;
-
 
       if (
         ["batchmengjing", "batchBuyDreamItems"].includes(taskName) &&
@@ -4865,6 +4882,7 @@ const executeScheduledTask = async (task) => {
           "climbWeirdTower",
           "batchUseItems",
           "batchMergeItems",
+          "batchUseAndMergeItems",
           "batchClaimFreeEnergy",
         ].includes(taskName) &&
         !isWeirdTowerActivityOpen.value
@@ -6105,6 +6123,7 @@ const {
   skinChallenge,
   batchUseItems,
   batchMergeItems,
+  batchUseAndMergeItems,
 } = tasksTower;
 
 const tasksItem = createTasksItem(createTaskDeps());
@@ -6123,8 +6142,7 @@ const {
 } = tasksItem;
 
 const tasksDungeon = createTasksDungeon(createTaskDeps());
-const { batchmengjing, batchBuyDreamItems } =
-  tasksDungeon;
+const { batchmengjing, batchBuyDreamItems } = tasksDungeon;
 
 const tasksArena = createTasksArena(createTaskDeps());
 const { batcharenafight, batchTopUpFish, batchTopUpArena } = tasksArena;
@@ -6339,6 +6357,23 @@ const stopBatch = () => {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 20px;
+}
+
+.header-title-row,
+.header-info-bar,
+.header-info-buttons,
+.header-action-bar,
+.page-header .setting-item {
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+
+.header-title-row h2 {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .token-item {
@@ -6571,9 +6606,11 @@ const stopBatch = () => {
 @media (max-width: 768px) {
   .batch-daily-tasks {
     padding: 12px;
-    height: 100vh;
-    overflow-y: auto;
-    overflow-x: hidden;
+    /* Use the natural document flow instead of a fixed 100vh so the page can
+       actually scroll on mobile (100vh ignores the sticky navbar height and
+       the dynamic iOS toolbars, which pushed content off-screen). */
+    height: auto;
+    overflow: visible;
   }
 
   .main-layout {
@@ -6599,6 +6636,18 @@ const stopBatch = () => {
     flex-direction: column;
     gap: 12px;
     align-items: stretch;
+  }
+
+  .header-title-row,
+  .header-info-bar,
+  .header-info-buttons,
+  .header-action-bar,
+  .page-header .setting-item {
+    width: 100%;
+  }
+
+  .header-info-bar {
+    flex-direction: column;
   }
 
   .page-header .actions {
